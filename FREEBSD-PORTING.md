@@ -137,12 +137,50 @@ On FreeBSD 16.0-CURRENT with a Logi Bolt receiver (`046d:c548`):
 - `evdev` UInput create + write — input simulation works unprivileged.
 - Port: `portlint` clean, `check-plist` clean, `stage-qa` clean.
 
+With the MX Master 3S awake, `solaar show` enumerates it fully over HID++ 4.5 — firmware
+versions, unit ID, 36 HID++ 2.0 features. Note `Device path : None`: that is the
+`find_paired_node` stub, and the device works fully through the receiver anyway, which
+confirms the stub is correct rather than a defect.
+
+## Building in the scratch jail
+
+This is the fast clean-room loop — binary dependencies from `pkg`, no poudriere source
+builds. The jail already nullfs-mounts `/usr/ports`, `/usr/src` and `~/Projects`.
+
+    doas jexec scratch make -C /usr/ports/sysutils/solaar BATCH=yes \
+        WRKDIRPREFIX=/tmp/pb clean install
+
+`WRKDIRPREFIX=/tmp/pb` matters: `/usr/ports` is a *read-write nullfs of the host tree*, so
+without it the jail's work directories land in the host's ports tree.
+
+**Do not use `make install-missing-packages` here.** It resolves the whole recursive
+*build*-dep closure — 506 packages, including rust, pandas, django and sphinx — none of
+which Solaar needs when the deps are installed as binaries. Install the port's direct
+`RUN_DEPENDS`/`BUILD_DEPENDS` instead; that was 5 packages. (The target also uses
+`xargs -o`, which needs a `/dev/tty` that `jexec` does not provide.)
+
+The jail's *userland* is 15.0-RELEASE while the kernel is the host's 16.0-CURRENT. That is
+a better port target than CURRENT — ports must build on RELEASE — but `uname -r` reported
+the host kernel, so `bsd.port.mk` refused to build ("UNAME_r and OSVERSION do not agree").
+Fixed permanently in `scratch.conf`:
+
+    osrelease = "15.0-RELEASE-p11";
+    osreldate = 1500068;
+
+**The clean jail earned its keep**: it caught a missing `py-typing-extensions` RUN_DEPENDS
+that the host masked (the module was already installed there for other reasons), and it
+exercised the no-dbus path — Solaar logs `failed to set up dbus` and carries on, which is
+the guard fix working.
+
 ## Gotchas for future sessions
 
 - **The environment reports Linux.** `uname` says `Linux 5.15.0` — it is lying. This is
   FreeBSD 16.0-CURRENT. Check `sysctl kern.ostype`.
-- **`/usr/ports` is a second, independent clone** of freebsd-ports, also on `nick-dev`.
-  `~/Projects/freebsd-ports` is authoritative. Don't let them diverge.
-- **poudriere's `devports` tree points at `~/Work/freebsd-ports`, which does not exist.**
-  Poudriere cannot build until that is repointed.
+- **`/usr/ports` is a second, independent clone** of freebsd-ports, also on `nick-dev` and
+  tracking `origin/nick-dev`. `~/Projects/freebsd-ports` is where work happens;
+  `/usr/ports` is what the system installs from, and is brought forward with `git pull`.
+- **poudriere's `devports` tree now points at `~/Projects/freebsd-ports`** (it pointed at
+  `~/Work/freebsd-ports`, which no longer exists). Its jail is `150amd64` (15.0-RELEASE)
+  while the host is 16.0-CURRENT; a `poudriere jail -c -m src=/usr/src` jail would track
+  the host exactly.
 - Ports built with `doas` leave a root-owned `work-py312/`; clean it with `doas`.
